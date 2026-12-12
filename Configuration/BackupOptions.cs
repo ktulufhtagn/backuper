@@ -9,6 +9,9 @@ public sealed class BackupOptions
     /// <summary>Source directory to copy; must be explicitly configured before the backup host starts.</summary>
     public string SourcePath { get; set; } = string.Empty;
 
+    /// <summary>Reads the source from a temporary Windows Volume Shadow Copy.</summary>
+    public bool UseVolumeShadowCopy { get; set; }
+
     /// <summary>Destination accepted by rclone, typically a configured remote and path; required before startup.</summary>
     public string Destination { get; set; } = string.Empty;
 
@@ -30,6 +33,9 @@ public sealed class BackupOptions
 
     /// <summary>Rclone bandwidth limit expression, such as 1.5Mi; passed unchanged to --bwlimit.</summary>
     public string UploadBandwidthLimit { get; set; } = "1Mi";
+
+    /// <summary>Optional rclone exclude patterns for files and directories within the source.</summary>
+    public string[] ExcludePatterns { get; set; } = [];
 
     /// <summary>Earliest local time for the daily backup, in HH:mm format.</summary>
     public string DailyRunTime { get; set; } = "02:00";

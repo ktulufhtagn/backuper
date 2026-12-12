@@ -40,11 +40,13 @@ public sealed class RcloneBackupExecutor(
         state.LastBackupStatus = BackupStatus.InProgress;
         await database.SaveChangesAsync(cancellationToken);
 
-        await notifier.NotifyBackupStartingAsync(cancellationToken);
-
         try
         {
-            var rcloneResult = await RunRcloneAsync(backupOptions, logFilePath, cancellationToken);
+            await notifier.NotifyBackupStartingAsync(cancellationToken);
+            var rcloneResult = backupOptions.UseVolumeShadowCopy
+                ? await VolumeShadowCopy.ReadAsync(backupOptions.SourcePath,
+                    source => RunRcloneAsync(backupOptions, source, logFilePath, cancellationToken), cancellationToken)
+                : await RunRcloneAsync(backupOptions, backupOptions.SourcePath, logFilePath, cancellationToken);
             var completedAt = DateTimeOffset.Now;
 
             execution.CompletedAtLocal = completedAt;
@@ -53,7 +55,7 @@ public sealed class RcloneBackupExecutor(
             execution.Status = rcloneResult.ExitCode == 0 ? BackupStatus.Succeeded : BackupStatus.Failed;
             execution.ErrorMessage = rcloneResult.ExitCode == 0
                 ? null
-                : BuildFailureMessage(rcloneResult);
+                : BuildFailureMessage(rcloneResult, logFilePath);
 
             state.LastBackupCompletedAtLocal = completedAt;
             state.LastBackupCompletedAtUtc = completedAt.ToUniversalTime();
@@ -125,6 +127,7 @@ public sealed class RcloneBackupExecutor(
 
     private async Task<RcloneProcessResult> RunRcloneAsync(
         BackupOptions options,
+        string sourcePath,
         string logFilePath,
         CancellationToken cancellationToken)
     {
@@ -154,7 +157,7 @@ public sealed class RcloneBackupExecutor(
         process.StartInfo.ArgumentList.Add("-ExecutionPolicy");
         process.StartInfo.ArgumentList.Add("Bypass");
         process.StartInfo.ArgumentList.Add("-Command");
-        process.StartInfo.ArgumentList.Add(BuildPowerShellRcloneCommand(options, logFilePath));
+        process.StartInfo.ArgumentList.Add(BuildPowerShellRcloneCommand(options, sourcePath, logFilePath));
         process.StartInfo.Environment["PATH"] = BuildRefreshedPath();
 
         process.Start();
@@ -173,7 +176,9 @@ public sealed class RcloneBackupExecutor(
         {
             if (!process.HasExited)
             {
-                process.Kill(entireProcessTree: true);
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                await process.WaitForExitAsync(CancellationToken.None);
             }
 
             throw;
@@ -186,12 +191,12 @@ public sealed class RcloneBackupExecutor(
         return Path.GetFullPath(Path.Combine(logDirectory, fileName));
     }
 
-    private static string BuildPowerShellRcloneCommand(BackupOptions options, string logFilePath)
+    private static string BuildPowerShellRcloneCommand(BackupOptions options, string sourcePath, string logFilePath)
     {
         var arguments = new List<string>
         {
             "copy",
-            options.SourcePath,
+            sourcePath,
             options.Destination,
             "--use-json-log",
             "--stats", "5s",
@@ -207,6 +212,12 @@ public sealed class RcloneBackupExecutor(
             "--log-level",
             "INFO"
         };
+
+        foreach (var pattern in (options.ExcludePatterns ?? []).Where(pattern => !string.IsNullOrWhiteSpace(pattern)))
+        {
+            arguments.Add("--exclude");
+            arguments.Add(pattern);
+        }
 
         var configPath = ResolveRcloneConfigPath(options);
         if (configPath is not null)
@@ -271,26 +282,25 @@ public sealed class RcloneBackupExecutor(
                 .Distinct(StringComparer.OrdinalIgnoreCase));
     }
 
-    private static string BuildFailureMessage(RcloneProcessResult result)
+    private string BuildFailureMessage(RcloneProcessResult result, string logFilePath)
     {
+        string? logDetails = null;
+        try { logDetails = RcloneFailureDetails.Read(logFilePath); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(exception, "Could not read the rclone error details from {LogFilePath}.", logFilePath);
+        }
+
+        var summary = $"rclone exited with code {result.ExitCode}.";
         var details = string.Join(
             Environment.NewLine,
-            new[] { result.StandardError, result.StandardOutput }
+            new[] { logDetails, result.StandardError, result.StandardOutput }
                 .Where(value => !string.IsNullOrWhiteSpace(value))
-                .Select(value => value.Trim()));
-
-        if (string.IsNullOrWhiteSpace(details))
-        {
-            return $"rclone exited with code {result.ExitCode}.";
-        }
+                .Select(value => value!.Trim()));
 
         const int maxDetailsLength = 1800;
-        if (details.Length > maxDetailsLength)
-        {
-            details = details[..maxDetailsLength];
-        }
-
-        return $"rclone exited with code {result.ExitCode}. {details}";
+        if (details.Length > maxDetailsLength) details = details[..maxDetailsLength] + "…";
+        return details.Length == 0 ? summary : $"{summary}{Environment.NewLine}{details}";
     }
 
     private sealed record RcloneProcessResult(int ExitCode, string StandardOutput, string StandardError);

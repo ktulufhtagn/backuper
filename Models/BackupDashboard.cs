@@ -34,4 +34,8 @@ public sealed record BackupDashboard(
     DateTimeOffset UpdatedAt, string Status, DateTimeOffset? StartedAt,
     DateTimeOffset? CompletedAt, string? Error, TransferStatistics? Statistics,
     string Source, string Destination, string BandwidthLimit, string DailyRunTime,
-    int ParallelTransfers, int SuccessfulRuns, int FailedRuns, string? LogFile);
+    int ParallelTransfers, int SuccessfulRuns, int FailedRuns, string? LogFile)
+{
+    /// <summary>Configured source mode, or null when an older service did not report it.</summary>
+    public bool? UseVolumeShadowCopy { get; init; }
+}

@@ -44,6 +44,7 @@ Example backup settings (edit before use):
 {
   "Backup": {
     "SourcePath": "C:\\Data\\ToBackUp",
+    "UseVolumeShadowCopy": false,
     "Destination": "backup-remote:backups",
     "RcloneExecutable": "rclone",
     "RcloneConfigPath": null,
@@ -51,6 +52,7 @@ Example backup settings (edit before use):
     "Transfers": 4,
     "B2UploadConcurrency": 8,
     "UploadBandwidthLimit": "1Mi",
+    "ExcludePatterns": [],
     "DailyRunTime": "02:00",
     "CheckIntervalMinutes": 30,
     "AppDataDirectory": "%USERPROFILE%\\AppData\\LocalLow\\Backuper",
@@ -83,12 +85,28 @@ That directory is created automatically and contains:
 The service launches PowerShell and runs the equivalent of:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'rclone' 'copy' 'C:\Data\ToBackUp' 'backup-remote:backups' '--progress' '--transfers' '4' '--b2-upload-concurrency' '8' '--bwlimit' '1Mi' '--log-file' '<log-file>' '--log-level' 'INFO'; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'rclone' 'copy' 'C:\Data\ToBackUp' 'backup-remote:backups' '--use-json-log' '--stats' '5s' '--stats-log-level' 'INFO' '--transfers' '4' '--b2-upload-concurrency' '8' '--bwlimit' '1Mi' '--log-file' '<log-file>' '--log-level' 'INFO'; exit $LASTEXITCODE"
 ```
 
 `--bwlimit 1Mi` limits upload bandwidth to 1 MiB/s so the internet connection remains usable during backup.
 
 The service treats the backup as failed if PowerShell exits with a non-zero code or if `rclone` does not create the expected log file.
+
+### Files that change or are locked during a backup
+
+Backuper reads the live source. Windows may block rclone from reading a file held by another application, and build tools can move or delete files between listing and copying. Rclone retries failed attempts. If the run still fails, the dashboard shows examples from the final attempt when available and lets you copy the log path. Backuper checks again at the configured scheduler interval after a failed run.
+
+To omit disposable Visual Studio workspace data, add the following under `Backup` in the installed configuration:
+
+```json
+"ExcludePatterns": [".vs/**"]
+```
+
+The list defaults to empty. Patterns use rclone's [filter syntax](https://rclone.org/filtering/) and match paths within the backup source. Confirm that every pattern covers only data you mean to leave out before restarting the service. Existing copies at the destination are kept by `rclone copy`.
+
+For required files that applications lock, set `Backup:UseVolumeShadowCopy` to `true` and restart the service. Backuper creates a temporary Windows Volume Shadow Copy of the local source volume and reads the configured directory from that snapshot. Windows releases the snapshot when the run ends. The service account needs permission to create snapshots. A Windows Service running as LocalSystem has that permission. If the source is on a network share or Windows cannot create or read the snapshot, the run fails with the VSS error.
+
+The snapshot captures the files on disk at a single point in time. Backuper uses [VSS without application writer coordination](https://learn.microsoft.com/en-us/windows/win32/vss/backups-without-writer-participation). Use an application-supported backup or export for databases, VMs, and other data that needs application-level consistency.
 
 ### Works in the IDE but fails as a service
 
@@ -154,9 +172,10 @@ Native notification delivery uses [Microsoft's Windows Community Toolkit](https:
 
 The sign-in companion now includes a teal Backuper tray icon. Existing `--install-notifications` shortcuts also start the tray; there is no additional startup application to configure. Windows may initially place the icon inside the hidden-icons menu; drag it beside the clock if you want it always visible.
 
-- Left-click the icon to open a compact status window near the taskbar. Closing the window leaves the tray and service running.
+- Left-click the icon to open a resizable status window near the taskbar. Closing the window leaves the tray and service running.
 - View the current backup state, transferred bytes and percentage, rclone-reported transfer rate in MiB/s and Mbps, elapsed time and ETA, file/check counts, errors, and successful/failed run totals.
-- Read the service's source, destination, daily schedule, configured bandwidth limit, and parallel transfers. These settings are read-only.
+- View the service's daily schedule, bandwidth limit, and parallel transfers, and select and copy its source and destination paths.
+- The footer shows the configured source mode and last status update. Use **Copy log path** for the most recent run. When a run fails, scroll through and copy its error text. Opening the log itself requires access to the service's log folder.
 - Right-click and choose **Exit (stop service)** to stop the `Backuper` Windows Service, wait for it to stop, and close the companion. Windows may request administrator permission. Cancelling or failing that request keeps the companion open with an error. This does not disable automatic service startup on the next boot.
 
 New backup logs use rclone's `--use-json-log --stats 5s --stats-log-level INFO` output. The service reads the latest statistics incrementally and publishes a small snapshot every two seconds under `Notifications:QueueDirectory/<app-id-hash>/Dashboard/status.json`. This avoids requiring the desktop account to read LocalSystem's private database and logs. No rclone credentials are included. Speed is rclone's reported transfer rate, not total network-adapter traffic; progress totals and ETA may change as rclone discovers files. Old plain-text logs have no structured statistics and display as unavailable. Stale snapshots are labelled and a stopped service never displays an active transfer rate.

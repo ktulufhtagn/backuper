@@ -13,6 +13,7 @@ public sealed class BackuperTray : ApplicationContext
     private readonly BackupStatusWindow window;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 2000 };
     private readonly string statusPath;
+    private BackupDashboard? latestSnapshot;
     private bool refreshing;
     private bool exiting;
 
@@ -35,7 +36,7 @@ public sealed class BackuperTray : ApplicationContext
 
     private void OpenWindow()
     {
-        if (!exiting) timer.Start();
+        if (!exiting) window.SetNotice(null);
         window.ShowAtTray();
         _ = RefreshAsync();
     }
@@ -47,20 +48,39 @@ public sealed class BackuperTray : ApplicationContext
         try
         {
             var service = await Task.Run(BackuperServiceControl.Status);
-            BackupDashboard? snapshot = null;
             string? error = null;
             try
             {
-                if (File.Exists(statusPath) && new FileInfo(statusPath).Length <= 128 * 1024)
-                    snapshot = JsonSerializer.Deserialize<BackupDashboard>(await File.ReadAllTextAsync(statusPath));
+                latestSnapshot = await ReadSnapshotAsync(statusPath) ?? latestSnapshot;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (UnauthorizedAccessException)
             { error = "Cannot read service status. Check the shared status directory permissions."; }
+            catch (JsonException)
+            { error = "The service published an invalid status snapshot."; }
+            catch (IOException)
+            { error = "The service status file is unavailable."; }
             if (exiting || window.IsDisposed) return;
-            window.UpdateStatus(snapshot, service, error);
-            tray.Text = $"Backuper · {service}";
+            window.UpdateStatus(latestSnapshot, service, error);
+            tray.Text = service == "Unavailable" && error is null && latestSnapshot is { } snapshot &&
+                DateTimeOffset.UtcNow - snapshot.UpdatedAt <= TimeSpan.FromSeconds(15)
+                ? "Backuper · Service reporting"
+                : $"Backuper · {service}";
         }
         finally { refreshing = false; }
+    }
+
+    internal static async Task<BackupDashboard?> ReadSnapshotAsync(string path)
+    {
+        try
+        {
+            // The service replaces this file while the tray is reading it.
+            await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (stream.Length > 128 * 1024) throw new JsonException("Status snapshot is too large.");
+            return await JsonSerializer.DeserializeAsync<BackupDashboard>(stream)
+                ?? throw new JsonException("Status snapshot is empty.");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 
     private async Task StopAndExitAsync()
@@ -78,8 +98,7 @@ public sealed class BackuperTray : ApplicationContext
         catch (Exception ex)
         {
             exiting = false;
-            // Keep the error visible until the user reopens the window or retries.
-            timer.Stop();
+            // Keep the error visible while dashboard polling continues.
             window.SetNotice(ex is Win32Exception { NativeErrorCode: 1223 }
                 ? "Permission request cancelled. Backuper is still running."
                 : $"Could not stop the service: {ex.Message}");
