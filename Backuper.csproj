@@ -24,6 +24,8 @@
     <ItemGroup>
         <Compile Remove="Tests\**\*.cs" />
         <None Remove="Tests\**" />
+        <Content Remove="Tests\**;publish\**" />
+        <InternalsVisibleTo Include="Backuper.Tests" />
         <Content Update="appsettings*.local.json;appsettings.Local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
         <Content Update="appsettings.Production.json" CopyToPublishDirectory="Never" />
         <None Update="appsettings*.local.json;appsettings.Local.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />

@@ -33,6 +33,25 @@ internal static class Program
         Assert(BackupStatusWindow.FormatBytes(1572864) == $"{1.5:0.##} MiB", "binary transfer rate formatting");
 
         Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
+        File.WriteAllLines(log,
+        [
+            "legacy log text",
+            "null",
+            """{"level":"error","msg":"error reading destination directory: lookup storage.test: no such host"}""",
+            """{"level":"error","msg":"Attempt 1/2 failed with 1 errors and: lookup storage.test: no such host"}""",
+            """{"level":"error","msg":"Failed to copy: failed to open source object: Il file è utilizzato da un altro processo.","object":"Project/.vs/index.vsidx"}""",
+            """{"level":"error","msg":"Failed to copy: failed to open source object: The system cannot find the path specified.","object":"Project/build/generated.txt"}""",
+            """{"level":"error","msg":"Attempt 2/2 failed with 2 errors and: failed to open source object"}""",
+            """{"level":"notice","msg":"Failed to copy with 2 errors: last error was: failed to open source object"}"""
+        ]);
+        var diagnosis = RcloneFailureDetails.Read(log)!;
+        Assert(diagnosis.Contains("another process locked a file") && diagnosis.Contains("Project/.vs/index.vsidx"),
+            "localized sharing violation includes a file example");
+        Assert(diagnosis.Contains("source file or path was missing") && !diagnosis.Contains("DNS"),
+            "failure details reflect the final attempt");
+        File.AppendAllText(log, """{"level":"info","msg":"Attempt 3/3 succeeded"}""" + "\n");
+        Assert(RcloneFailureDetails.Read(log) is null, "successful retry clears previous errors");
+
         Application.EnableVisualStyles();
         using var icon = BackuperIcon.Create();
         using var window = new BackupStatusWindow(icon);

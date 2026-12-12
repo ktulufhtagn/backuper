@@ -44,6 +44,7 @@ Example backup settings (edit before use):
 {
   "Backup": {
     "SourcePath": "C:\\Data\\ToBackUp",
+    "UseVolumeShadowCopy": false,
     "Destination": "backup-remote:backups",
     "RcloneExecutable": "rclone",
     "RcloneConfigPath": null,
@@ -51,6 +52,7 @@ Example backup settings (edit before use):
     "Transfers": 4,
     "B2UploadConcurrency": 8,
     "UploadBandwidthLimit": "1Mi",
+    "ExcludePatterns": [],
     "DailyRunTime": "02:00",
     "CheckIntervalMinutes": 30,
     "AppDataDirectory": "%USERPROFILE%\\AppData\\LocalLow\\Backuper",
@@ -83,12 +85,28 @@ That directory is created automatically and contains:
 The service launches PowerShell and runs the equivalent of:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'rclone' 'copy' 'C:\Data\ToBackUp' 'backup-remote:backups' '--progress' '--transfers' '4' '--b2-upload-concurrency' '8' '--bwlimit' '1Mi' '--log-file' '<log-file>' '--log-level' 'INFO'; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'rclone' 'copy' 'C:\Data\ToBackUp' 'backup-remote:backups' '--use-json-log' '--stats' '5s' '--stats-log-level' 'INFO' '--transfers' '4' '--b2-upload-concurrency' '8' '--bwlimit' '1Mi' '--log-file' '<log-file>' '--log-level' 'INFO'; exit $LASTEXITCODE"
 ```
 
 `--bwlimit 1Mi` limits upload bandwidth to 1 MiB/s so the internet connection remains usable during backup.
 
 The service treats the backup as failed if PowerShell exits with a non-zero code or if `rclone` does not create the expected log file.
+
+### Files that change or are locked during a backup
+
+Backuper reads the live source. Windows may block rclone from reading a file held by another application, and build tools can move or delete files between listing and copying. Rclone retries failed attempts. If the run still fails, the dashboard shows examples from the final attempt when available and lets you copy the log path. Backuper checks again at the configured scheduler interval after a failed run.
+
+To omit disposable Visual Studio workspace data, add the following under `Backup` in the installed configuration:
+
+```json
+"ExcludePatterns": [".vs/**"]
+```
+
+The list defaults to empty. Patterns use rclone's [filter syntax](https://rclone.org/filtering/) and match paths within the backup source. Confirm that every pattern covers only data you mean to leave out before restarting the service. Existing copies at the destination are kept by `rclone copy`.
+
+For required files that applications lock, set `Backup:UseVolumeShadowCopy` to `true` and restart the service. Backuper creates a temporary Windows Volume Shadow Copy of the local source volume and reads the configured directory from that snapshot. Windows releases the snapshot when the run ends. The service account needs permission to create snapshots. A Windows Service running as LocalSystem has that permission. If the source is on a network share or Windows cannot create or read the snapshot, the run fails with the VSS error.
+
+The snapshot captures the files on disk at a single point in time. Backuper uses [VSS without application writer coordination](https://learn.microsoft.com/en-us/windows/win32/vss/backups-without-writer-participation). Use an application-supported backup or export for databases, VMs, and other data that needs application-level consistency.
 
 ### Works in the IDE but fails as a service
 
