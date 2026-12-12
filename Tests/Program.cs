@@ -1,6 +1,7 @@
 using Backuper.Desktop;
 using Backuper.Models;
 using Backuper.Services;
+using System.Text.Json;
 
 internal static class Program
 {
@@ -32,7 +33,6 @@ internal static class Program
         Assert(reader.Read(log)?.Bytes == 5242880, "bounded tail catches up on large logs");
         Assert(BackupStatusWindow.FormatBytes(1572864) == $"{1.5:0.##} MiB", "binary transfer rate formatting");
 
-        Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         File.WriteAllLines(log,
         [
             "legacy log text",
@@ -52,11 +52,17 @@ internal static class Program
         File.AppendAllText(log, """{"level":"info","msg":"Attempt 3/3 succeeded"}""" + "\n");
         Assert(RcloneFailureDetails.Read(log) is null, "successful retry clears previous errors");
 
+        Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         Application.EnableVisualStyles();
         using var icon = BackuperIcon.Create();
         using var window = new BackupStatusWindow(icon);
         var snapshot = new BackupDashboard(DateTimeOffset.UtcNow, "InProgress", DateTimeOffset.Now.AddMinutes(-12), null,
-            null, parsed, @"C:\Data\ToBackUp", "backup-remote:backups", "1.5Mi", "02:00", 4, 28, 1, log);
+            null, parsed, @"C:\Data\ToBackUp", "backup-remote:backups", "1.5Mi", "02:00", 4, 28, 1,
+            @"C:\ProgramData\Backuper\Logs\backup_20261212_020000.log") { UseVolumeShadowCopy = true };
+        File.WriteAllText(next, JsonSerializer.Serialize(snapshot));
+        Assert(BackuperTray.ReadSnapshotAsync(next).GetAwaiter().GetResult() == snapshot, "read the shared dashboard");
+        Assert(BackuperTray.ReadSnapshotAsync(Path.Combine(directory, "absent")).GetAwaiter().GetResult() is null,
+            "missing snapshot while waiting for the first publish");
         window.UpdateStatus(snapshot, "Running", null);
         window.CreateControl();
         window.Location = new Point(-10000, -10000);
@@ -64,19 +70,58 @@ internal static class Program
         Application.DoEvents();
         window.PerformLayout();
         if (args.Length > 0)
-        {
-            using var bitmap = new Bitmap(window.Width, window.Height);
-            window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
-            bitmap.Save(Path.GetFullPath(args[0]));
-        }
+            SavePreview(window, args[0]);
+        var values = Descendants(window).OfType<Label>().ToArray();
+        Assert(values.Any(x => x.Text.Contains("Mbps")), "live bandwidth during transfer");
+        var serviceLabel = values.Single(x => x.Text == "Service running");
+        Assert(serviceLabel.Parent == values.Single(x => x.Text == "Backup in progress").Parent,
+            "service status sits inside the backup overview");
+        Assert(!values.Any(x => x.Text == "Backuper"), "window title supplies the application name");
+        var footer = window.Controls.OfType<TableLayoutPanel>().Single(x => x.Dock == DockStyle.Bottom);
+        Assert(Descendants(footer).OfType<Label>().Any(x => x.Text == "Source mode · VSS snapshot"),
+            "footer shows the configured source mode");
+        var copyLog = footer.Controls.OfType<Button>().Single();
+        Assert(copyLog.Visible && copyLog.Text == "Copy log path", "footer provides a log path action");
+        window.UpdateStatus(snapshot with { Statistics = null, LogFile = null }, "Running", null);
+        Assert(values.Any(x => x.Text == "Preparing VSS snapshot…") && !copyLog.Visible, "VSS startup has its own status");
+        window.UpdateStatus(snapshot, "Unavailable", null);
+        Assert(values.Any(x => x.Text == "Service reporting"), "fresh snapshot when service query is unavailable");
         window.UpdateStatus(snapshot with { UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-2) }, "Stopped", null);
-        var labels = window.Controls[0].Controls.OfType<Label>().Select(x => x.Text).ToArray();
-        Assert(labels.Contains("No active transfer"), "stopped service never reports live bandwidth");
-        Assert(labels.Any(x => x.Contains("stale")), "stale snapshot is disclosed");
+        Assert(values.Any(x => x.Text == "No active transfer"), "stopped service never reports live bandwidth");
+        Assert(values.Any(x => x.Text.Contains("Stale snapshot")), "stale snapshot is disclosed");
+        window.SetNotice("Permission request cancelled.");
+        window.UpdateStatus(snapshot with { Status = "Failed", Error = diagnosis, CompletedAt = DateTimeOffset.Now }, "Running", null);
+        Assert(values.Any(x => x.Text == "Permission request cancelled." && x.Visible), "command failure survives polling");
+        var error = Descendants(window).OfType<TextBox>().Single(x => x.AccessibleName == "Diagnostic details");
+        Assert(error.Visible && error.ReadOnly && error.Multiline && error.ScrollBars == ScrollBars.Vertical
+            && error.Text == diagnosis.ReplaceLineEndings(), "full failure details can be read and copied");
+        window.SetNotice(null);
+        Application.DoEvents();
+        Assert(((Panel)window.Controls[0]).AutoScrollPosition.Y == 0, "new failure doesn't scroll past the header");
+        if (args.Length > 1)
+            SavePreview(window, args[1]);
+        window.Size = window.MinimumSize;
+        Application.DoEvents();
+        var viewport = (Panel)window.Controls[0];
+        Assert(viewport.VerticalScroll.Visible && !viewport.HorizontalScroll.Visible,
+            "compact dashboard keeps details reachable without horizontal scrolling");
         window.UpdateStatus(null, "Not installed", null);
-        Assert(window.Controls[0].Controls.OfType<Label>().Any(x => x.Text.Contains("Not installed")), "missing service state");
+        Assert(values.Any(x => x.Text == "Service not installed"), "missing service state");
+        Assert(!copyLog.Visible, "log action is hidden until a run has a log path");
         File.Delete(log); File.Delete(next); Directory.Delete(directory);
-        Console.WriteLine("PASS: stats parsing, partial writes, log rollover, bounded reads, rate units, and dashboard states.");
+        Console.WriteLine("PASS: rclone statistics and failure details, snapshot reading, and dashboard states.");
+    }
+
+    private static IEnumerable<Control> Descendants(Control parent) =>
+        parent.Controls.Cast<Control>().SelectMany(child => new[] { child }.Concat(Descendants(child)));
+
+    private static void SavePreview(Form window, string path)
+    {
+        window.PerformLayout();
+        Application.DoEvents();
+        using var bitmap = new Bitmap(window.Width, window.Height);
+        window.DrawToBitmap(bitmap, new Rectangle(0, 0, window.Width, window.Height));
+        bitmap.Save(Path.GetFullPath(path));
     }
 
     private static void Assert(bool condition, string message)

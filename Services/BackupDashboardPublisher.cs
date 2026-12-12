@@ -27,14 +27,19 @@ public sealed class BackupDashboardPublisher(
                 var counts = await db.BackupExecutions.GroupBy(x => x.Status)
                     .Select(x => new { Status = x.Key, Count = x.Count() }).ToListAsync(stoppingToken);
                 var config = options.Value;
+                var logFile = latest?.LogFilePath;
+                if (!File.Exists(logFile)) logFile = null;
                 TransferStatistics? stats = null;
-                try { stats = reader.Read(latest?.LogFilePath); }
+                try { stats = reader.Read(logFile); }
                 catch (IOException) { /* A rotating or temporarily locked log must not hide service status. */ }
                 var snapshot = new BackupDashboard(DateTimeOffset.UtcNow, latest?.Status ?? "Idle",
                     latest?.StartedAtLocal, latest?.CompletedAtLocal, latest?.ErrorMessage, stats,
                     config.SourcePath, config.Destination, config.UploadBandwidthLimit, config.DailyRunTime,
                     config.Transfers, counts.FirstOrDefault(x => x.Status == "Succeeded")?.Count ?? 0,
-                    counts.FirstOrDefault(x => x.Status == "Failed")?.Count ?? 0, latest?.LogFilePath);
+                    counts.FirstOrDefault(x => x.Status == "Failed")?.Count ?? 0, logFile)
+                {
+                    UseVolumeShadowCopy = config.UseVolumeShadowCopy
+                };
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 await File.WriteAllTextAsync(path + ".tmp", JsonSerializer.Serialize(snapshot), stoppingToken);
                 File.Move(path + ".tmp", path, overwrite: true);

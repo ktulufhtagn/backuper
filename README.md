@@ -172,9 +172,10 @@ Native notification delivery uses [Microsoft's Windows Community Toolkit](https:
 
 The sign-in companion now includes a teal Backuper tray icon. Existing `--install-notifications` shortcuts also start the tray; there is no additional startup application to configure. Windows may initially place the icon inside the hidden-icons menu; drag it beside the clock if you want it always visible.
 
-- Left-click the icon to open a compact status window near the taskbar. Closing the window leaves the tray and service running.
+- Left-click the icon to open a resizable status window near the taskbar. Closing the window leaves the tray and service running.
 - View the current backup state, transferred bytes and percentage, rclone-reported transfer rate in MiB/s and Mbps, elapsed time and ETA, file/check counts, errors, and successful/failed run totals.
-- Read the service's source, destination, daily schedule, configured bandwidth limit, and parallel transfers. These settings are read-only.
+- View the service's daily schedule, bandwidth limit, and parallel transfers, and select and copy its source and destination paths.
+- The footer shows the configured source mode and last status update. Use **Copy log path** for the most recent run. When a run fails, scroll through and copy its error text. Opening the log itself requires access to the service's log folder.
 - Right-click and choose **Exit (stop service)** to stop the `Backuper` Windows Service, wait for it to stop, and close the companion. Windows may request administrator permission. Cancelling or failing that request keeps the companion open with an error. This does not disable automatic service startup on the next boot.
 
 New backup logs use rclone's `--use-json-log --stats 5s --stats-log-level INFO` output. The service reads the latest statistics incrementally and publishes a small snapshot every two seconds under `Notifications:QueueDirectory/<app-id-hash>/Dashboard/status.json`. This avoids requiring the desktop account to read LocalSystem's private database and logs. No rclone credentials are included. Speed is rclone's reported transfer rate, not total network-adapter traffic; progress totals and ETA may change as rclone discovers files. Old plain-text logs have no structured statistics and display as unavailable. Stale snapshots are labelled and a stopped service never displays an active transfer rate.
